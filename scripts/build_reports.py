@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import sys
 from datetime import date
 from html import escape
 from pathlib import Path
@@ -15,6 +16,7 @@ from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.platypus import (
     Image,
+    KeepTogether,
     PageBreak,
     Paragraph,
     SimpleDocTemplate,
@@ -24,6 +26,11 @@ from reportlab.platypus import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts.report_figures import build_figures  # noqa: E402
+
 PDF_DIR = ROOT / "output" / "pdf"
 INK = colors.HexColor("#172530")
 ACCENTS = [
@@ -39,9 +46,11 @@ def styles():
     s = getSampleStyleSheet()
     s.add(ParagraphStyle(name="CoverTitleCustom", fontName="Helvetica-Bold", fontSize=22, leading=28, textColor=INK, spaceAfter=20))
     for i, accent in enumerate(ACCENTS):
-        s.add(ParagraphStyle(name=f"SectionCustom{i}", fontName="Helvetica-Bold", fontSize=14, leading=18, textColor=accent, spaceBefore=14, spaceAfter=8))
+        s.add(ParagraphStyle(name=f"SectionCustom{i}", fontName="Helvetica-Bold", fontSize=14, leading=18, textColor=accent, spaceBefore=14, spaceAfter=8, keepWithNext=1))
     s.add(ParagraphStyle(name="BodyCustom", fontName="Helvetica", fontSize=9.5, leading=14, textColor=INK, spaceAfter=8))
     s.add(ParagraphStyle(name="SmallCustom", fontName="Helvetica", fontSize=8, leading=11, textColor=INK, spaceAfter=6))
+    s.add(ParagraphStyle(name="CaptionCustom", fontName="Helvetica", fontSize=8, leading=11, textColor=colors.HexColor("#526169"), spaceBefore=5, spaceAfter=10))
+    s.add(ParagraphStyle(name="CodeCustom", fontName="Courier-Bold", fontSize=8, leading=12, textColor=INK, spaceAfter=5))
     s.add(ParagraphStyle(name="TableHeaderCustom", fontName="Helvetica-Bold", fontSize=8.5, leading=11, textColor=colors.black))
     s.add(ParagraphStyle(name="LabelCustom", fontName="Helvetica-Bold", fontSize=9.5, leading=14, textColor=INK, spaceAfter=4))
     return s
@@ -100,9 +109,9 @@ def table(rows: list[list[str]], widths: list[int], s) -> Table:
 
 
 def cover(title: str, course: str, name: str, student_id: str, repo_url: str, s) -> list:
-    story = [Spacer(1, 37 * mm), p("BIOMEDICAL SIGNAL PROCESSING", s["LabelCustom"]), Spacer(1, 7 * mm), p(escape(title), s["CoverTitleCustom"]), Spacer(1, 17 * mm)]
+    story = [Spacer(1, 37 * mm), p("HUAQIAO UNIVERSITY / BIOMEDICAL SIGNAL PROCESSING", s["LabelCustom"]), Spacer(1, 7 * mm), p(escape(title), s["CoverTitleCustom"]), Spacer(1, 17 * mm)]
     for label, value in [
-        ("Course", course), ("Student", name), ("Student ID", student_id),
+        ("Course", course), ("Instructor", "Dr. DUAN Fang"), ("Student", name), ("Student ID", student_id),
         ("Date", date.today().strftime("%B %d, %Y")), ("Public GitHub repository", repo_url),
     ]:
         story.append(p(f"<b>{escape(label)}:</b> {escape(value)}", s["BodyCustom"]))
@@ -114,7 +123,26 @@ def pct(value: float) -> str:
     return f"{100 * value:.2f}%"
 
 
-def build_report(results: dict, course: str, name: str, student_id: str, repo_url: str, out: Path) -> None:
+def figure(path: Path, max_width: float, max_height: float, caption: str, s) -> KeepTogether:
+    image = Image(str(path))
+    scale = min(max_width / image.imageWidth, max_height / image.imageHeight)
+    image.drawWidth = image.imageWidth * scale
+    image.drawHeight = image.imageHeight * scale
+    return KeepTogether([image, p(caption, s["CaptionCustom"])])
+
+
+def split_summary(results: dict) -> list[list[str]]:
+    stats = {item["record"]: item for item in results["record_statistics"]}
+    rows = [["Subset", "Records", "Analyzed N", "Analyzed V", "V share"]]
+    for name in ("train", "validation", "test"):
+        ids = results["split_records"][name]
+        normal = sum(stats[record]["normal"] for record in ids)
+        pvc = sum(stats[record]["pvc"] for record in ids)
+        rows.append([name.title(), str(len(ids)), f"{normal:,}", f"{pvc:,}", pct(pvc / (normal + pvc))])
+    return rows
+
+
+def build_report(results: dict, course: str, name: str, student_id: str, repo_url: str, out: Path, figures: dict[str, Path]) -> None:
     s = styles()
     story = cover("Normal Beat and Premature Ventricular Contraction Classification from ECG", course, name, student_id, repo_url, s)
     test, val, det = results["test"], results["validation"], results["detection"]
@@ -126,8 +154,12 @@ def build_report(results: dict, course: str, name: str, student_id: str, repo_ur
         heading("2. Dataset and acquisition", s),
         p("The public MIT-BIH Arrhythmia Database contains 48 approximately half-hour, two-lead ambulatory ECG recordings sampled at 360 Hz, with expert beat annotations [1, 2]. We exclude records 102, 104, 107, and 217 because paced beats are outside this binary study. The remaining 44 records are downloaded from PhysioNet through WFDB [3]. We use the MLII channel, including its non-first-channel position when applicable. Reference annotation symbols N and V define the two classes; other beat types are not used to train the binary classifier.", s["BodyCustom"]),
         p("To reduce subject leakage, records 201 and 202 are grouped because they come from the same individual. Group-based random splitting assigns entire subjects to train, validation, or test. The exact record lists and random seed are stored in results.json.", s["BodyCustom"]),
+        table(split_summary(results), [33 * mm, 28 * mm, 36 * mm, 36 * mm, 37 * mm], s),
+        p(f"Table 1. Counts are N/V beats that were detected, matched to annotations, and retained after complete-window extraction. The subject-level split contains {len(results['split_records']['train'])} training, {len(results['split_records']['validation'])} validation, and {len(results['split_records']['test'])} test records; PVC prevalence differs across subsets.", s["CaptionCustom"]),
+        figure(figures["split"], 160 * mm, 48 * mm, "Figure 1. Analyzed normal and PVC beat counts by subset. The plotted totals are the denominators for the classifier, not the number of raw annotations.", s),
         PageBreak(),
         heading("3. Signal processing and classification", s),
+        figure(figures["workflow"], 170 * mm, 51 * mm, "Figure 2. Processing sequence. The validation set selects the probability threshold; the test set is read only after that choice is fixed.", s),
         table([
             ["Stage", "Procedure and purpose"],
             ["Preprocessing", "Fourth-order zero-phase Butterworth band-pass, 0.5-40 Hz, suppresses baseline drift and high-frequency noise."],
@@ -137,12 +169,18 @@ def build_report(results: dict, course: str, name: str, student_id: str, repo_ur
             ["Learning", "StandardScaler and class-weighted logistic regression. Validation-set PVC F1 selects a fixed probability threshold for test evaluation."],
         ], [34 * mm, 136 * mm], s),
         Spacer(1, 7 * mm),
-        p("The reference positions and labels are used only for matching and supervised evaluation. They are never model features. The next-RR feature uses a future beat, so the task is retrospective rather than real-time detection. The model is fitted only on training subjects. No PVC resampling is applied; inverse-frequency class weighting addresses imbalance.", s["BodyCustom"]),
-        heading("4. Evaluation protocol", s),
-        p("The primary measure is PVC F1, which combines PVC precision and recall. We also report average precision, ROC AUC, specificity, balanced accuracy, and a confusion matrix. Peak detection precision and recall are calculated against all annotated beat types. PVC/normal target-beat coverage is calculated separately, including on the held-out records. Classification metrics include only detected, matched, in-window N/V beats; they must therefore be read alongside detection coverage.", s["BodyCustom"]),
+        p("The feature vector has 70 values: 64 normalized waveform samples, two RR intervals, and four unscaled amplitude summaries. The baseline is the median of the first 80 ms in the beat window; amplitude scaling uses the 95th percentile of absolute centered values with a 0.05 mV floor. RR values are clipped to 0-3 s. The next-RR feature uses a future beat, so this is retrospective classification rather than real-time detection.", s["BodyCustom"]),
+        p("Reference positions and N/V labels establish supervision and scoring; they are not classifier inputs. The model is fitted only on training subjects. No PVC resampling is applied; inverse-frequency class weighting addresses imbalance.", s["BodyCustom"]),
         PageBreak(),
-        heading("5. Results", s),
-        p(f"The selected validation threshold was {results['threshold_selected_on_validation']:.4f}. The validation set contained {val['n']:,} classified beats ({val['pvc']:,} PVCs), and its PVC F1 was {pct(val['f1_pvc'])}. The held-out test set contained {test['n']:,} classified beats ({test['pvc']:,} PVCs).", s["BodyCustom"]),
+        heading("4. Beat-level ECG example", s),
+        figure(figures["signal"], 170 * mm, 65 * mm, "Figure 3. Filtered MLII from held-out record 106 around an expert-labeled PVC. Markers show reference N and V positions, not model predictions; the waveform illustrates the morphology the feature extractor samples.", s),
+        p("The reference markers explain how a continuous trace becomes beat-level examples: each detected R peak anchors a 0.70 s window, then matched N/V annotations supply the class. Local shape and surrounding RR timing contribute different information to the 70-value vector.", s["BodyCustom"]),
+        heading("5. Evaluation protocol", s),
+        p("PVC precision = TP / (TP + FP), PVC recall = TP / (TP + FN), and F1 is their harmonic mean. We also report average precision across the precision-recall curve, ROC AUC, normal specificity, balanced accuracy, and a confusion matrix. The threshold is the validation probability cutoff with the highest PVC F1; it is fixed before test scoring.", s["BodyCustom"]),
+        p("Peak-detection precision and recall use all annotated beat types. N/V target-beat coverage is the fraction of N/V reference beats matched to detected peaks. Classification metrics include only matched N/V beats with complete feature windows, so they are conditional on the detector and must be read beside coverage.", s["BodyCustom"]),
+        PageBreak(),
+        heading("6. Results", s),
+        p(f"The selected validation threshold was {results['threshold_selected_on_validation']:.4f}. The validation set contained {val['n']:,} classified beats ({val['pvc']:,} PVCs), and its PVC F1 was {pct(val['f1_pvc'])}. The held-out test set contained {test['n']:,} classified beats ({test['pvc']:,} PVCs). All test scores below use that unchanged threshold.", s["BodyCustom"]),
         table([
             ["Held-out test measure", "Result"],
             ["PVC precision", pct(test["precision_pvc"])],
@@ -156,15 +194,16 @@ def build_report(results: dict, course: str, name: str, student_id: str, repo_ur
         ], [86 * mm, 84 * mm], s),
         Spacer(1, 6 * mm),
         p(f"Across all selected records, R-peak precision was {pct(det['all_beat_precision'])} and recall was {pct(det['all_beat_recall'])} against all reference beat positions. N/V target-beat matching coverage was {pct(det['target_beat_coverage'])}. These detector values are descriptive and were not used to choose the model threshold.", s["BodyCustom"]),
-        Image(str(ROOT / "output" / "confusion_matrix.png"), width=78 * mm, height=62 * mm),
-        p("Figure 1. Held-out test confusion matrix. Rows are reference classes; columns are predicted classes.", s["SmallCustom"]),
+        figure(figures["confusion"], 102 * mm, 77 * mm, "Figure 4. Held-out test confusion matrix. Rows are expert reference classes; columns are predictions at the validation-selected threshold.", s),
+        p(f"The matrix contains {test['confusion_matrix'][1][1]:,} correctly identified PVCs, {test['confusion_matrix'][1][0]:,} missed PVCs, and {test['confusion_matrix'][0][1]:,} normal beats called PVC. Thus a positive call is usually correct, but more than half of the matched PVCs are missed at this cutoff.", s["BodyCustom"]),
         PageBreak(),
-        heading("6. Discussion and limitations", s),
-        p(f"The subject-level test split asks whether a pattern learned from some recordings transfers to different people. Validation PVC prevalence was {pct(val['pvc'] / val['n'])}, while test prevalence was {pct(test['pvc'] / test['n'])}. The validation-selected threshold of {results['threshold_selected_on_validation']:.4f} gave high test precision but only {pct(test['recall_pvc'])} recall, with {test['confusion_matrix'][1][0]:,} missed PVCs. The gap between validation F1 ({pct(val['f1_pvc'])}) and test F1 ({pct(test['f1_pvc'])}) indicates that threshold selection on this small validation group did not transfer well. The strong test average precision shows useful ranking ability, but it does not erase the missed beats at the fixed operating threshold. The precision-recall curve displays the trade-off without relying on accuracy alone.", s["BodyCustom"]),
-        Image(str(ROOT / "output" / "precision_recall.png"), width=90 * mm, height=72 * mm),
-        p("Figure 2. Precision-recall curve on held-out test beats; the dashed line is PVC prevalence.", s["SmallCustom"]),
+        heading("7. Discussion and limitations", s),
+        p(f"Subject-level splitting tests transfer across people. At the validation-selected threshold of {results['threshold_selected_on_validation']:.4f}, PVC F1 fell from {pct(val['f1_pvc'])} in validation to {pct(test['f1_pvc'])} on held-out subjects, with {test['confusion_matrix'][1][0]:,} PVCs missed. PVC share was {pct(val['pvc'] / val['n'])} in validation and {pct(test['pvc'] / test['n'])} in test, so the groups differ in composition. High average precision shows useful ranking across thresholds, while this fixed cutoff favors precision over recall.", s["BodyCustom"]),
+        figure(figures["pr"], 87 * mm, 67 * mm, "Figure 5. Test precision-recall curve over probability thresholds. The dashed baseline is PVC prevalence among analyzed test beats.", s),
+        p(f"Average precision is {test['average_precision']:.3f}, which summarizes ranking over thresholds. It should not be read as the recall of the deployed cutoff: that fixed operating point reaches only {pct(test['recall_pvc'])} PVC recall. The test PVC share is {pct(test['pvc'] / test['n'])}, compared with {pct(val['pvc'] / val['n'])} in validation.", s["BodyCustom"]),
         p("Several limitations remain. First, detector misses are excluded from conditional classification scores; test target-beat detection coverage should therefore be considered alongside F1. Second, annotations are used to attach labels to detected peaks, which is appropriate for evaluation but unavailable in deployment. Third, the system uses only MLII and only N versus V labels. Finally, MIT-BIH recordings are historical, so performance on modern hardware, other institutions, or clinical populations is unknown. A future study should compare an entirely external dataset and report end-to-end PVC sensitivity including missed peaks.", s["BodyCustom"]),
-        heading("7. Conclusion", s),
+        p("The companion offline dashboard opens in the default browser after generation and shows 120-second filtered excerpts from held-out records 106, 208, 223, and 228 alongside the same test figures. It is an inspection aid: N/V markers are expert annotations and XQRS markers are detector outputs, not beat predictions from the logistic model.", s["BodyCustom"]),
+        heading("8. Conclusion", s),
         p(f"A reproducible ECG pipeline achieved {pct(test['f1_pvc'])} PVC F1 on detected, matched beats from held-out subjects. The explicit subject split and separate peak-detection coverage make the result interpretable, while the single-dataset and offline design limit clinical generalization.", s["BodyCustom"]),
         heading("References", s),
         p("[1] Moody GB, Mark RG. The impact of the MIT-BIH Arrhythmia Database. IEEE Eng Med Biol Mag. 2001;20(3):45-50. doi:10.1109/51.932724.", s["SmallCustom"]),
@@ -174,50 +213,76 @@ def build_report(results: dict, course: str, name: str, student_id: str, repo_ur
     document(out, story, "Course Design Report - MIT-BIH PVC Detection")
 
 
-def build_code_docs(course: str, name: str, student_id: str, repo_url: str, out: Path) -> None:
+def build_code_docs(course: str, name: str, student_id: str, repo_url: str, out: Path, figures: dict[str, Path]) -> None:
     s = styles()
     story = cover("Code Documentation and Reproducibility Guide", course, name, student_id, repo_url, s)
     story += [
-        heading("1. Repository contents", s),
+        heading("1. Program and data flow", s),
+        figure(figures["dashboard"], 170 * mm, 52 * mm, "Figure 1. The analysis creates JSON metrics and two plots; a separate builder embeds those outputs and four held-out ECG excerpts into one offline HTML page.", s),
+        p("Run the analysis once to prepare measured results, then build the interactive dashboard and the two PDFs. The dashboard opens in the default browser after generation. Its waveform markers identify XQRS detections and expert references; they do not visualize classifier decisions.", s["BodyCustom"]),
+        heading("2. Repository contents", s),
         table([
             ["Path", "Purpose"],
             ["src/mitbih_pipeline.py", "Downloads data and performs filtering, detection, feature extraction, splitting, fitting, evaluation, and figure generation."],
-            ["scripts/build_dashboard.py", "Creates an offline browser dashboard from measured results and ECG examples."],
+            ["scripts/build_dashboard.py", "Selects 120-second test-record excerpts, embeds figures and results, writes one HTML file, and opens the browser unless --no-open is set."],
+            ["scripts/report_figures.py", "Draws the measured split, signal, processing, and dashboard figures included in these PDFs."],
             ["scripts/build_reports.py", "Builds this guide and the course report from measured results."],
             ["tests/test_pipeline.py", "Checks one-to-one peak matching and subject isolation for records 201/202."],
             ["output/results.json", "Machine-readable metrics, split identities, and per-record counts."],
             ["output/*.png", "Confusion matrix and precision-recall curve from the held-out test set."],
-            ["output/dashboard.html", "Interactive ECG and evaluation dashboard; open directly in a browser."],
+            ["output/dashboard.html", "Standalone ECG explorer and evaluation dashboard; no web server is required."],
         ], [58 * mm, 112 * mm], s),
-        heading("2. Requirements and data", s),
-        p("Python 3.11 or newer is required. Install the packages in requirements.txt. The first execution downloads 44 MIT-BIH records from PhysioNet into data/mitdb/. Full recordings are deliberately omitted from the repository; the dashboard includes four short filtered excerpts. Keep an internet connection available for the first run. Source: https://physionet.org/content/mitdb/1.0.0/ (ODC Attribution License v1.0).", s["BodyCustom"]),
-        heading("3. Run the analysis", s),
-        p("From the repository root, run the following commands in a terminal. On Windows, use .venv\\Scripts\\Activate.ps1; on macOS or Linux, use source .venv/bin/activate.", s["BodyCustom"]),
-        p("<font name='Courier'>python -m venv .venv<br/>python -m pip install -r requirements.txt<br/>python -m src.mitbih_pipeline --download<br/>python scripts/build_dashboard.py<br/>python -m pytest -q</font>", s["BodyCustom"]),
-        p("Later analysis runs may omit --download. The pipeline uses seed 42 and writes output/results.json and two PNG figures. The dashboard command generates output/dashboard.html and opens it in the default browser without a server; use --no-open to skip browser launch. Any error about missing recordings indicates that the download did not complete.", s["BodyCustom"]),
+        heading("3. Requirements and data", s),
+        p("Use Python 3.11 or newer and the pinned packages in requirements.txt. The first analysis downloads 44 MIT-BIH records to data/mitdb/; the full recordings are omitted from Git. The PDF builder also reads local record 106 to draw its ECG example, so keep the downloaded files when rebuilding the PDFs. Source: https://physionet.org/content/mitdb/1.0.0/ (ODC Attribution License v1.0).", s["BodyCustom"]),
         PageBreak(),
-        heading("4. Rebuild the PDFs", s),
-        p("Use the command below, replacing the four quoted values with the actual course, student details, and public repository URL. The generated PDFs are output/pdf/course_design_report.pdf and output/pdf/code_documentation.pdf.", s["BodyCustom"]),
-        p("<font name='Courier'>python scripts/build_reports.py --course \"COURSE NAME\" --name \"STUDENT NAME\" --student-id \"STUDENT ID\" --repo-url \"PUBLIC GITHUB URL\"</font>", s["BodyCustom"]),
-        heading("5. Output definitions", s),
-        p("The positive class is PVC (annotation V); the negative class is normal (annotation N). The threshold is chosen on the validation set for PVC F1. The confusion matrix order is [[true normal, false PVC], [missed PVC, true PVC]]. Precision and recall refer to PVC unless stated otherwise. Average precision summarizes the precision-recall curve; ROC AUC summarizes class ranking. Detection coverage describes the fraction of reference beats matched to detected peaks. Classification metrics are conditional on matched, in-window N/V beats.", s["BodyCustom"]),
-        heading("6. Reproducibility and troubleshooting", s),
-        p("The random seed, exclusion list, exact record IDs in every split, threshold, and per-record counts are stored in results.json. Full PhysioNet recordings are not needed in the Git repository. After an interrupted download, delete any incomplete files for the affected record and rerun with --download. If the PDF builder reports missing results.json, run the analysis first. If a future package version changes the detector output, record the installed versions and regenerate all metrics and reports together.", s["BodyCustom"]),
-        heading("7. Ethical use and scope", s),
-        p("This exercise is for research and teaching. It must not be used for patient care. MIT-BIH annotations are reference labels for benchmarking, and the classifier has not been externally validated.", s["BodyCustom"]),
+        heading("4. Run the analysis", s),
+        p("From the repository root, create a virtual environment, activate it, and run the measured pipeline. In Windows PowerShell, activation is .\\.venv\\Scripts\\Activate.ps1; on macOS or Linux it is source .venv/bin/activate.", s["BodyCustom"]),
+        p("python -m venv .venv<br/>.\\.venv\\Scripts\\Activate.ps1<br/>python -m pip install -r requirements.txt<br/>python -m src.mitbih_pipeline --download<br/>python scripts/build_dashboard.py<br/>python -m pytest -q", s["CodeCustom"]),
+        p("The first pipeline run downloads the recordings and processes all 44 selected records. It reports progress record by record and writes the JSON metrics and two evaluation PNGs. Later runs can omit --download. The dashboard command reads those results and the local ECG files, writes output/dashboard.html, and opens the file in the system default browser. Use --no-open to generate it without launching a browser.", s["BodyCustom"]),
+        heading("5. Dashboard views and controls", s),
+        table([
+            ["View or control", "Meaning"],
+            ["Top metrics", "Held-out test N/V beats, PVC precision, recall, F1, and target-beat detection coverage from results.json."],
+            ["Record / time window", "Switch among test records 106, 208, 223, and 228; choose 5, 10, or 20 seconds within each embedded 120-second excerpt."],
+            ["Timeline / PVC buttons", "Move through the excerpt or jump to previous and next expert-labeled V beat."],
+            ["Marker toggles", "Show or hide XQRS R-peak detections and expert N/V reference positions; neither is a classifier prediction."],
+            ["Performance charts", "Embedded held-out confusion matrix and precision-recall curve generated by the analysis pipeline."],
+        ], [43 * mm, 127 * mm], s),
+        p("Waveforms are filtered MLII, acquired at 360 Hz and embedded for plotting at 180 samples/s. All page data and figures are inside the HTML, so it opens offline with no server. The dashboard shows selected examples; the displayed test metrics cover all held-out N/V beats.", s["BodyCustom"]),
+        PageBreak(),
+        heading("6. Output and metric definitions", s),
+        table([
+            ["Artifact", "Contents / interpretation"],
+            ["output/results.json", "Seed, record split, threshold, detector coverage, validation/test scores, confusion matrices, and per-record counts."],
+            ["output/*.png", "Test confusion matrix and precision-recall curve using the validation-selected threshold where applicable."],
+            ["output/dashboard.html", "Offline signal explorer with selected held-out excerpts and measured score summaries."],
+            ["output/pdf/*.pdf", "Research report and this reproducibility guide, regenerated from results.json and local ECG data."],
+        ], [52 * mm, 118 * mm], s),
+        p("The positive class is PVC (annotation V); the negative class is normal (annotation N). The confusion matrix is ordered [[TN, FP], [FN, TP]], with reference class by row and predicted class by column. Precision, recall, and F1 refer to PVC unless stated otherwise. Average precision and ROC AUC summarize ranking across thresholds. Test detection coverage is the fraction of test N/V annotations matched to detected peaks; classification scores include only matched beats with complete windows.", s["BodyCustom"]),
+        heading("7. Rebuild the PDFs", s),
+        p("Replace the name and student ID in this command before submission. Both PDFs are written under output/pdf/; the ECG figure requires record 106 in data/mitdb/.", s["BodyCustom"]),
+        p("python scripts/build_reports.py --name \"STUDENT NAME\" --student-id \"STUDENT ID\"", s["CodeCustom"]),
+        heading("8. Reproducibility and troubleshooting", s),
+        p("The seed is 42. Splitting is subject-aware, with records 201 and 202 kept together. The threshold is selected on validation only; test results must not guide retuning. Tests check one-to-one peak matching and the shared-subject split. If recordings are missing, rerun the analysis with --download. If results.json or the PNGs are missing, run the pipeline before either builder. A browser launch failure does not invalidate dashboard.html; open that file manually.", s["BodyCustom"]),
+        heading("9. Ethical use and attribution", s),
+        p("This exercise is for research and teaching, not patient care. MIT-BIH annotations are reference labels for benchmarking; the classifier has not been externally validated. Full recordings stay outside Git, while the dashboard embeds four short filtered excerpts. Data source: MIT-BIH Arrhythmia Database v1.0.0, PhysioNet, ODC Attribution License v1.0.", s["BodyCustom"]),
     ]
     document(out, story, "Code Documentation - MIT-BIH PVC Detection")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--course", default="[COURSE NAME]")
+    parser.add_argument("--course", default="Biomedical Signal Processing (Fall 2026)")
     parser.add_argument("--name", default="[STUDENT NAME]")
     parser.add_argument("--student-id", default="[STUDENT ID]")
-    parser.add_argument("--repo-url", default="[PUBLIC GITHUB URL]")
+    parser.add_argument("--repo-url", default="https://github.com/chuliu493-boop/mitbih-pvc-detection")
     parser.add_argument("--results", type=Path, default=ROOT / "output" / "results.json")
+    parser.add_argument("--data-dir", type=Path, default=ROOT / "data" / "mitdb")
     args = parser.parse_args()
     results = json.loads(args.results.read_text(encoding="utf-8"))
-    build_report(results, args.course, args.name, args.student_id, args.repo_url, PDF_DIR / "course_design_report.pdf")
-    build_code_docs(args.course, args.name, args.student_id, args.repo_url, PDF_DIR / "code_documentation.pdf")
+    figures = build_figures(results, args.data_dir, PDF_DIR / "figures")
+    figures["confusion"] = args.results.parent / "confusion_matrix.png"
+    figures["pr"] = args.results.parent / "precision_recall.png"
+    build_report(results, args.course, args.name, args.student_id, args.repo_url, PDF_DIR / "course_design_report.pdf", figures)
+    build_code_docs(args.course, args.name, args.student_id, args.repo_url, PDF_DIR / "code_documentation.pdf", figures)
     print(f"Wrote PDFs to {PDF_DIR}")

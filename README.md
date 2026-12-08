@@ -8,15 +8,15 @@ Use Python 3.11 or newer. From the repository root:
 
 ```bash
 python -m venv .venv
-# Windows PowerShell: .venv\Scripts\Activate.ps1
+# Windows PowerShell: .\.venv\Scripts\Activate.ps1
 # macOS/Linux: source .venv/bin/activate
 python -m pip install -r requirements.txt
 python -m src.mitbih_pipeline --download
 python scripts/build_dashboard.py
-python scripts/build_reports.py --course "YOUR COURSE NAME" --name "YOUR NAME" --student-id "YOUR STUDENT ID" --repo-url "YOUR PUBLIC REPOSITORY URL"
+python scripts/build_reports.py --name "YOUR NAME" --student-id "YOUR STUDENT ID"
 ```
 
-The first analysis run downloads the 44 selected records to `data/mitdb/` (about 82 MB). Later runs can omit `--download`. Downloaded recordings are excluded from Git; PhysioNet remains the authoritative source. The pipeline writes `output/results.json`, `output/confusion_matrix.png`, and `output/precision_recall.png`. The dashboard builder writes a standalone, offline `output/dashboard.html` and opens it in the default browser. Use `python scripts/build_dashboard.py --no-open` to generate it without opening a browser. The report builder writes two English PDFs under `output/pdf/`.
+The first analysis run downloads the 44 selected records to `data/mitdb/` (about 82 MB). Later runs can omit `--download`. Downloaded recordings are excluded from Git; PhysioNet remains the authoritative source. The pipeline writes `output/results.json`, `output/confusion_matrix.png`, and `output/precision_recall.png`. The dashboard builder writes a standalone, offline `output/dashboard.html` and opens it in the default browser. Use `python scripts/build_dashboard.py --no-open` to generate it without opening a browser. The report builder writes two illustrated English PDFs under `output/pdf/` and uses local record 106 for an ECG example. The course name and public repository have defaults; supply your own name and student ID before submitting.
 
 ## Methods
 
