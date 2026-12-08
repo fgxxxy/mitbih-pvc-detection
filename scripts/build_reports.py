@@ -275,7 +275,7 @@ if __name__ == "__main__":
     parser.add_argument("--course", default="Biomedical Signal Processing (Fall 2026)")
     parser.add_argument("--name", default="[STUDENT NAME]")
     parser.add_argument("--student-id", default="[STUDENT ID]")
-    parser.add_argument("--repo-url", default="https://github.com/chuliu493-boop/mitbih-pvc-detection")
+    parser.add_argument("--repo-url", default="https://github.com/fgxxxy/mitbih-pvc-detection")
     parser.add_argument("--results", type=Path, default=ROOT / "output" / "results.json")
     parser.add_argument("--data-dir", type=Path, default=ROOT / "data" / "mitdb")
     args = parser.parse_args()
